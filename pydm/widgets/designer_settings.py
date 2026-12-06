@@ -353,9 +353,16 @@ class BasicSettingsEditor(QtWidgets.QDialog):
         vlayout.setSpacing(5)
         self.setLayout(vlayout)
 
-        settings_form = QtWidgets.QFormLayout()
+        settings = QtWidgets.QWidget()
+        settings_form = QtWidgets.QFormLayout(settings)
+        settings_form.setContentsMargins(0, 0, 0, 0)
         settings_form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
-        vlayout.addLayout(settings_form)
+
+        scroll_area = QtWidgets.QScrollArea()
+        scroll_area.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setWidget(settings)
+        vlayout.addWidget(scroll_area)
 
         for helper_widget in self._create_helper_widgets(settings_form):
             self.property_widgets.append(helper_widget)
