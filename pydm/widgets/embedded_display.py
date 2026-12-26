@@ -1,4 +1,3 @@
-from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent
 from qtpy.QtWidgets import QAction, QFrame, QApplication, QLabel, QMenu, QVBoxLayout
 from qtpy.QtCore import QPoint, Qt, QSize, QTimer
 
@@ -6,7 +5,6 @@ import copy
 import os.path
 import logging
 from .base import PyDMPrimitiveWidget
-from .baseplot import BasePlot
 from pydm.utilities import (
     is_pydm_app,
     establish_widget_connections,
@@ -489,6 +487,10 @@ class PyDMEmbeddedDisplay(QFrame, PyDMPrimitiveWidget):
         # Plot widgets use their own custom event handling, so we check to see if they were
         # clicked on here. If so, just reuse the context menu they already have built. (Not
         # specifically checking for these would clobber their context menus)
+        # Importing pyqtgraph is slow, so avoid it until there is a menu to show.
+        from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent
+        from .baseplot import BasePlot
+
         plot_widgets = self.findChildren(BasePlot)
         for plot in plot_widgets:
             try:
