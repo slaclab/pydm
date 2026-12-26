@@ -3,7 +3,6 @@ from qtpy.QtCore import Qt, qVersion
 from pydm.utilities import ACTIVE_QT_WRAPPER, QtWrapperTypes
 from .about_ui import Ui_Form
 from numpy import __version__ as numpyver
-from pyqtgraph import __version__ as pyqtgraphver
 import pydm
 import sys
 from os import path
@@ -22,6 +21,9 @@ else:
 
 class AboutWindow(QWidget):
     def __init__(self, parent=None):
+        # Importing pyqtgraph is slow, so avoid it until this window is really opened.
+        from pyqtgraph import __version__ as pyqtgraphver
+
         super().__init__(parent, Qt.Window)
         self.ui = Ui_Form()
         self.ui.setupUi(self)
