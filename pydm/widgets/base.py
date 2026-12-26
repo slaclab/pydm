@@ -129,8 +129,9 @@ def refresh_style(widget):
         return
     for child_widget in widgets:
         try:
-            child_widget.style().unpolish(child_widget)
-            child_widget.style().polish(child_widget)
+            style = child_widget.style()
+            style.unpolish(child_widget)
+            style.polish(child_widget)
             child_widget.update()
         except Exception as ex:
             # Widget was probably destroyed
@@ -643,6 +644,7 @@ class PyDMWidget(PyDMPrimitiveWidget):
         self._alarm_sensitive_content = False
         self._alarm_sensitive_border = True
         self._alarm_state = self.ALARM_NONE
+        self._under_construction = True
         self._tooltip = None
 
         self._upper_ctrl_limit = None
@@ -684,6 +686,7 @@ class PyDMWidget(PyDMPrimitiveWidget):
         if not is_qt_designer():
             self._connected = False
             self.alarmSeverityChanged(self.ALARM_DISCONNECTED)
+        self._under_construction = False
 
     def widget_ctx_menu(self):
         """
@@ -812,7 +815,10 @@ class PyDMWidget(PyDMPrimitiveWidget):
             self._alarm_state = PyDMWidget.ALARM_NONE
         else:
             self._alarm_state = new_alarm_severity
-        refresh_style(self)
+        # Qt applies the style on its own when a new widget is about to be shown. Doing it any earlier is a waste of time,
+        # and it is slow enough to matter for displays with a large number of widgets.
+        if not self._under_construction:
+            refresh_style(self)
 
     def enum_strings_changed(self, new_enum_strings):
         """
@@ -1421,15 +1427,15 @@ class PyDMWritableWidget(PyDMWidget):
             True to stop the event from being handled further; otherwise
             return false.
         """
-        channel = getattr(self, "channel", None)
-
-        if is_channel_valid(channel):
+        # Every single event of the widget passes through here, so rule out the ones that do not matter first.
+        event_type = event.type()
+        if event_type in (QEvent.Enter, QEvent.Leave) and is_channel_valid(getattr(self, "channel", None)):
             status = self._write_access and self._connected
 
-            if event.type() == QEvent.Leave:
+            if event_type == QEvent.Leave:
                 QApplication.restoreOverrideCursor()
 
-            if event.type() == QEvent.Enter and not status:
+            if event_type == QEvent.Enter and not status:
                 QApplication.setOverrideCursor(QCursor(Qt.ForbiddenCursor))
 
         return PyDMWidget.eventFilter(self, obj, event)
