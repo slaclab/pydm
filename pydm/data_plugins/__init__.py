@@ -11,11 +11,11 @@ from collections import deque
 from contextlib import contextmanager
 from typing import Any, Dict, Generator, List, Optional, Type
 
-import entrypoints
 from qtpy.QtWidgets import QApplication
 
 from pydm import config
 from pydm.utilities import import_module_by_filename, log_failures, parsed_address
+from pydm.utilities.entry_points import get_entry_points
 from .plugin import PyDMPlugin
 
 logger = logging.getLogger(__name__)
@@ -192,7 +192,7 @@ def find_plugins_from_entrypoints(
     """
     Yield all PyDMPlugin classes specified by entrypoints.
 
-    Uses ``entrypoints`` to find packaged external tools in packages that
+    Finds packaged external tools in packages that
     configure the ``pydm.data_plugin`` entrypoint.
 
     Parameters
@@ -200,7 +200,7 @@ def find_plugins_from_entrypoints(
     key : str, optional
         The entrypoint key.
     """
-    for entry in entrypoints.get_group_all(key):
+    for entry in get_entry_points(key):
         logger.debug("Found data plugin entrypoint: %s", entry.name)
         try:
             plugin_cls = entry.load()

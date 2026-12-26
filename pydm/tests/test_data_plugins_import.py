@@ -1,6 +1,5 @@
 import os
 
-import entrypoints
 
 from pydm import config
 from pydm.data_plugins import (
@@ -81,10 +80,10 @@ def test_entrypoint_import(monkeypatch):
         def load(self):
             return MyTestPlugin
 
-    def get_group_all(key):
+    def get_entry_points(group):
         yield Entrypoint()
 
-    monkeypatch.setattr(entrypoints, "get_group_all", get_group_all)
+    monkeypatch.setattr("pydm.data_plugins.get_entry_points", get_entry_points)
     loaded = load_plugins_from_entrypoints()
 
     assert "__test_suite_protocol__" in loaded

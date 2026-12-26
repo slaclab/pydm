@@ -26,12 +26,12 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Type
 from xml.sax.saxutils import escape
 
-import entrypoints
 from qtpy import QtCore, QtDesigner, QtGui, QtWidgets
 
 from pydm import config
 from pydm.qtdesigner import DesignerHooks
 from pydm.utilities import ACTIVE_QT_WRAPPER, QtWrapperTypes
+from pydm.utilities.entry_points import get_entry_points
 from .qtplugin_extensions import PyDMExtensionFactory
 
 logger = logging.getLogger(__name__)
@@ -339,7 +339,7 @@ def get_widgets_from_entrypoints(key: str = config.ENTRYPOINT_WIDGET) -> Dict[st
         Dictionary of class name to ``PyDMDesignerPlugin`` subclass.
     """
     widgets = {}
-    for entry in entrypoints.get_group_all(key):
+    for entry in get_entry_points(key):
         logger.debug("Found widget from entrypoint: %s", entry.name)
         try:
             plugin_cls = entry.load()
