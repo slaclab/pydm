@@ -18,6 +18,7 @@ from qtpy.QtWidgets import QApplication, QWidget
 
 from .help_files import HelpWindow
 from .utilities import import_module_by_filename, is_pydm_app, macro, ACTIVE_QT_WRAPPER, QtWrapperTypes
+from .zoom_view import host_window
 
 
 if ACTIVE_QT_WRAPPER in (QtWrapperTypes.PYQT5, QtWrapperTypes.PYQT6):
@@ -343,6 +344,18 @@ class Display(QWidget):
         self._local_style = ""
         if ui_filename or self.ui_filename():
             self.load_ui(macros=macros)
+
+    def window(self):
+        """
+        Get the window this display is in.
+
+        Unlike `QWidget.window()`, this returns the main window even when the display is zoomed.
+
+        Returns
+        -------
+        QWidget
+        """
+        return host_window(self)
 
     def loaded_file(self):
         return self._loaded_file

@@ -13,6 +13,7 @@ from pydm.utilities import IconFont, find_file, is_pydm_app
 from pydm.utilities.macro import parse_macro_string
 from pydm.utilities.stylesheet import merge_widget_stylesheet
 from pydm.display import load_file, ScreenTarget
+from pydm.zoom_view import host_window
 from typing import Optional, List
 from pydm.utilities import ACTIVE_QT_WRAPPER, QtWrapperTypes
 
@@ -649,7 +650,7 @@ class PyDMRelatedDisplayButton(QPushButton, PyDMWidget):
             if target == self.NEW_WINDOW:
                 return load_file(fname, macros=macros, target=screen_target)
             else:
-                return self.window().open(fname, macros=macros)
+                return host_window(self).open(fname, macros=macros)
         else:
             display = load_file(fname, macros=macros, target=ScreenTarget.DIALOG)
             # Not a pydm app: need to give our new display proper pydm styling

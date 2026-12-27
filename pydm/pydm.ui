@@ -53,9 +53,9 @@
      <string>View</string>
     </property>
     <addaction name="actionEnter_Fullscreen"/>
-    <addaction name="actionIncrease_Font_Size"/>
-    <addaction name="actionDecrease_Font_Size"/>
-    <addaction name="actionDefault_Font_Size"/>
+    <addaction name="actionZoom_In"/>
+    <addaction name="actionZoom_Out"/>
+    <addaction name="actionReset_Zoom"/>
     <addaction name="separator"/>
     <addaction name="actionShow_File_Path_in_Title_Bar"/>
     <addaction name="actionShow_Navigation_Bar"/>
@@ -142,9 +142,9 @@
     <enum>Qt::ApplicationShortcut</enum>
    </property>
   </action>
-  <action name="actionIncrease_Font_Size">
+  <action name="actionZoom_In">
    <property name="text">
-    <string>Increase Font Size</string>
+    <string>Zoom In</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+=</string>
@@ -153,9 +153,9 @@
     <enum>Qt::ApplicationShortcut</enum>
    </property>
   </action>
-  <action name="actionDecrease_Font_Size">
+  <action name="actionZoom_Out">
    <property name="text">
-    <string>Decrease Font Size</string>
+    <string>Zoom Out</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+-</string>
@@ -285,12 +285,15 @@
     <string>F11</string>
    </property>
   </action>
-  <action name="actionDefault_Font_Size">
+  <action name="actionReset_Zoom">
    <property name="text">
-    <string>Default Font Size</string>
+    <string>Reset Zoom</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+0</string>
+   </property>
+   <property name="shortcutContext">
+    <enum>Qt::ApplicationShortcut</enum>
    </property>
   </action>
   <action name="actionQuit">
