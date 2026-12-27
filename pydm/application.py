@@ -17,7 +17,9 @@ from qtpy.QtWidgets import QApplication
 from .main_window import PyDMMainWindow
 
 from .utilities import which, path_info, connection, ACTIVE_QT_WRAPPER, QtWrapperTypes
+from .utilities.preload import preload_in_background
 from .utilities.stylesheet import apply_stylesheet
+from .exception import ErrorLogger
 from . import config, data_plugins
 
 logger = logging.getLogger(__name__)
@@ -94,7 +96,10 @@ class PyDMApplication(QApplication):
         fullscreen=False,
         home_file=None,
     ):
-        super().__init__(command_line_args)
+        with preload_in_background():
+            super().__init__(command_line_args)
+        # PyQt aborts the process if there is an error in an event handler and nobody takes care of it
+        ErrorLogger().install()
         # Enable High DPI display, if available.
         if ACTIVE_QT_WRAPPER == QtWrapperTypes.PYQT5:
             self.setAttribute(Qt.AA_UseHighDpiPixmaps)

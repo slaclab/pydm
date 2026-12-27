@@ -3,7 +3,6 @@ from qtpy.QtCore import Qt, qVersion
 from pydm.utilities import ACTIVE_QT_WRAPPER, QtWrapperTypes
 from .about_ui import Ui_Form
 from numpy import __version__ as numpyver
-from pyqtgraph import __version__ as pyqtgraphver
 import pydm
 import sys
 from os import path
@@ -22,6 +21,9 @@ else:
 
 class AboutWindow(QWidget):
     def __init__(self, parent=None):
+        # Importing pyqtgraph is slow, so avoid it until this window is really opened.
+        from pyqtgraph import __version__ as pyqtgraphver
+
         super().__init__(parent, Qt.Window)
         self.ui = Ui_Form()
         self.ui.setupUi(self)
@@ -73,7 +75,7 @@ class AboutWindow(QWidget):
         self.ui.dataPluginsTableWidget.setHorizontalHeaderLabels(col_labels)
         self.ui.dataPluginsTableWidget.horizontalHeader().setStretchLastSection(True)
         self.ui.dataPluginsTableWidget.verticalHeader().setVisible(False)
-        pydm.data_plugins.initialize_plugins_if_needed()
+        pydm.data_plugins.load_deferred_plugins()
         for protocol, plugin in pydm.data_plugins.plugin_modules.items():
             protocol_item = QTableWidgetItem(protocol)
             file_item = QTableWidgetItem(inspect.getfile(plugin.__class__))

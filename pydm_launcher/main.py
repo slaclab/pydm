@@ -5,7 +5,44 @@ import os
 import pstats
 import sys
 import faulthandler
+from importlib import metadata
+
+import qtpy
 from qtpy import QtCore, QtGui
+
+
+def can_defer_web_engine_import():
+    """
+    Check if QtWebEngineWidgets can be imported after the QApplication has been created.
+
+    PyQtWebEngine allows this since version 5.15.6, as long as Qt.AA_ShareOpenGLContexts was set beforehand.
+    """
+    if qtpy.API_NAME != "PyQt5":
+        return False
+    try:
+        version = metadata.version("PyQtWebEngine")
+        return tuple(int(part) for part in version.split(".")[:3]) >= (5, 15, 6)
+    except (metadata.PackageNotFoundError, ValueError):
+        return False
+
+
+def prepare_web_engine():
+    """
+    Make it possible for displays to use a QWebEngineView. Must be called before the QApplication is created.
+
+    Without this, displays would run into the following error:
+    ImportError: QtWebEngineWidgets must be imported or Qt.AA_ShareOpenGLContexts must be set before a QCoreApplication
+    instance is created
+    """
+    if can_defer_web_engine_import():
+        # Loading the web engine is slow, so leave it to the few displays that need it.
+        QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_ShareOpenGLContexts)
+        return
+
+    try:
+        from qtpy import QtWebEngineWidgets  # noqa: F401
+    except ImportError:
+        logging.getLogger("").debug("QtWebEngine is not supported.")
 
 
 def main():
@@ -21,15 +58,7 @@ def main():
 
     setup_renderer()
 
-    try:
-        """
-        We must import QtWebEngineWidgets before creating a QApplication
-        otherwise we get the following error if someone adds a WebView at Designer:
-        ImportError: QtWebEngineWidgets must be imported before a QCoreApplication instance is created
-        """
-        from qtpy import QtWebEngineWidgets  # noqa: F401
-    except ImportError:
-        logger.debug("QtWebEngine is not supported.")
+    prepare_web_engine()
 
     import pydm
     from pydm.utilities.macro import parse_macro_string

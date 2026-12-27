@@ -1,12 +1,15 @@
 import io
+import logging
 import sys
 import traceback
 from six.moves import queue
-from collections import namedtuple
+from collections import Counter, namedtuple
 
 from qtpy import QtWidgets, QtCore
 
 from .utilities import only_main_thread
+
+logger = logging.getLogger(__name__)
 
 """
 Utility functions which installs an exception hook and displays any global
@@ -109,6 +112,55 @@ class DefaultExceptionNotifier(QtCore.QObject):
         exc_type, exc_value, enriched_tb = exception_data
         traceback.print_exception(exc_type, exc_value, enriched_tb)
         raise_to_operator(exc_value)
+
+
+class ErrorLogger:
+    """
+    Reports errors in event handlers, instead of letting PyQt abort the process.
+
+    Errors that occur again and again, for example each time that a value changes, are only reported now and then.
+    """
+
+    def __init__(self):
+        self._counts = Counter()
+
+    def install(self) -> None:
+        """Use this for all unhandled errors, unless somebody else already takes care of them."""
+
+        def does_nothing(hook):
+            # pyqtgraph installs a hook when it is imported, but that only calls the original one
+            return hook is sys.__excepthook__ or getattr(hook, "__module__", None) == "pyqtgraph.Qt"
+
+        # This is another one, which is only there if somebody uses the console of pyqtgraph
+        console_handler = getattr(sys.modules.get("pyqtgraph.exceptionHandling"), "handler", None)
+        if does_nothing(sys.excepthook):
+            sys.excepthook = self
+        elif console_handler is not None and does_nothing(console_handler.orig_sys_excepthook):
+            console_handler.orig_sys_excepthook = self
+
+    def __call__(self, exc_type, exc_value, exc_tb) -> None:
+        if not issubclass(exc_type, Exception):
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
+            return
+        try:
+            self._report(exc_type, exc_value, exc_tb)
+        except Exception:
+            # Whatever happens, there must not be another exception
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
+        for name in ("last_type", "last_value", "last_traceback", "last_exc"):
+            # Python keeps these for debuggers, but they keep everything alive that the failed code was using
+            if hasattr(sys, name):
+                setattr(sys, name, None)
+
+    def _report(self, exc_type, exc_value, exc_tb) -> None:
+        frames = traceback.extract_tb(exc_tb)
+        key = (exc_type, frames[-1].filename, frames[-1].lineno) if frames else exc_type
+        self._counts[key] += 1
+        count = self._counts[key]
+        if count > 1 and count not in (10, 100) and count % 1000:
+            return
+        times = f" ({count} times so far)" if count > 1 else ""
+        logger.error("Unhandled error%s", times, exc_info=(exc_type, exc_value, exc_tb))
 
 
 _old_excepthook = None

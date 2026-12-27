@@ -9,17 +9,21 @@ import logging
 import os
 from collections import deque
 from contextlib import contextmanager
+from importlib.metadata import EntryPoint
 from typing import Any, Dict, Generator, List, Optional, Type
 
-import entrypoints
 from qtpy.QtWidgets import QApplication
 
 from pydm import config
 from pydm.utilities import import_module_by_filename, log_failures, parsed_address
+from pydm.utilities.entry_points import get_entry_points
+from .deferred import get_declared_protocol
 from .plugin import PyDMPlugin
 
 logger = logging.getLogger(__name__)
 plugin_modules: Dict[str, PyDMPlugin] = {}
+# Entry points of plugins which are not going to be loaded until something uses their protocol
+__deferred_plugins: Dict[str, EntryPoint] = {}
 __read_only = False
 global __CONNECTION_QUEUE__
 __CONNECTION_QUEUE__ = None
@@ -91,8 +95,11 @@ def plugin_for_address(address: str) -> Optional[PyDMPlugin]:
     # Load proper plugin module
     if protocol:
         initialize_plugins_if_needed()
+        protocol = str(protocol).lower()
+        if protocol in __deferred_plugins:
+            _load_deferred_plugin(protocol)
         try:
-            return plugin_modules[(str(protocol)).lower()]
+            return plugin_modules[protocol]
         except KeyError:
             logger.exception("Could not find protocol for %r", address)
     # Catch all in case of improper plugin specification
@@ -136,6 +143,7 @@ def add_plugin(plugin: Type[PyDMPlugin]) -> Optional[PyDMPlugin]:
         return None
 
     plugin_modules[plugin.protocol] = instance
+    __deferred_plugins.pop(plugin.protocol, None)
     return instance
 
 
@@ -192,7 +200,7 @@ def find_plugins_from_entrypoints(
     """
     Yield all PyDMPlugin classes specified by entrypoints.
 
-    Uses ``entrypoints`` to find packaged external tools in packages that
+    Finds packaged external tools in packages that
     configure the ``pydm.data_plugin`` entrypoint.
 
     Parameters
@@ -200,19 +208,26 @@ def find_plugins_from_entrypoints(
     key : str, optional
         The entrypoint key.
     """
-    for entry in entrypoints.get_group_all(key):
-        logger.debug("Found data plugin entrypoint: %s", entry.name)
-        try:
-            plugin_cls = entry.load()
-        except Exception as ex:
-            logger.exception("Failed to load %s entry %s: %s", key, entry.name, ex)
-            continue
+    for entry in get_entry_points(key):
+        plugin_cls = _load_plugin_class(entry, key)
+        if plugin_cls is not None:
+            yield plugin_cls
 
-        if not _is_valid_plugin_class(plugin_cls):
-            logger.warning("Invalid plugin class specified in entrypoint %s: %s", entry.name, plugin_cls)
-            continue
 
-        yield plugin_cls
+def _load_plugin_class(entry: EntryPoint, key: str = config.ENTRYPOINT_DATA_PLUGIN) -> Optional[Type[PyDMPlugin]]:
+    """Import the class that an entry point refers to. Returns None if that fails, or if it is not a data plugin."""
+    logger.debug("Found data plugin entrypoint: %s", entry.name)
+    try:
+        plugin_cls = entry.load()
+    except Exception as ex:
+        logger.exception("Failed to load %s entry %s: %s", key, entry.name, ex)
+        return None
+
+    if not _is_valid_plugin_class(plugin_cls):
+        logger.warning("Invalid plugin class specified in entrypoint %s: %s", entry.name, plugin_cls)
+        return None
+
+    return plugin_cls
 
 
 def _is_valid_plugin_class(obj: Any) -> bool:
@@ -236,17 +251,60 @@ def load_plugins_from_entrypoints(key: str = config.ENTRYPOINT_DATA_PLUGIN) -> D
     """
     added_plugins = dict()
     for plugin in find_plugins_from_entrypoints(key):
-        if not plugin.protocol:
-            logger.warning(
-                "No protocol specified for data plugin: %s.%s",
-                plugin.__module__,
-                plugin,
-            )
-            continue
-        added_plugin = add_plugin(plugin)
+        added_plugin = _add_plugin_from_entrypoint(plugin)
         if added_plugin is not None:
             added_plugins[plugin.protocol] = added_plugin
     return added_plugins
+
+
+def _add_plugin_from_entrypoint(plugin: Type[PyDMPlugin]) -> Optional[PyDMPlugin]:
+    if not plugin.protocol:
+        logger.warning(
+            "No protocol specified for data plugin: %s.%s",
+            plugin.__module__,
+            plugin,
+        )
+        return None
+    return add_plugin(plugin)
+
+
+def _defer_plugins_from_entrypoints(key: str = config.ENTRYPOINT_DATA_PLUGIN) -> None:
+    """
+    Make the plugins of all entry points available, but only load those which have to be loaded right away.
+
+    Importing the packages of others can take a while, and few displays use any of their plugins. So this is put off
+    until something uses the protocol of the plugin, see :func:`plugin_for_address`. A plugin is loaded right away if its
+    protocol is unknown, or if there is another plugin for the same protocol, which it is supposed to replace.
+    """
+    for entry in get_entry_points(key):
+        protocol = get_declared_protocol(entry)
+        if protocol in __deferred_plugins:
+            _load_deferred_plugin(protocol)
+        if protocol is not None and protocol not in plugin_modules:
+            logger.debug("Deferring data plugin entrypoint: %s", entry.name)
+            __deferred_plugins[protocol] = entry
+            continue
+        plugin = _load_plugin_class(entry, key)
+        if plugin is not None:
+            _add_plugin_from_entrypoint(plugin)
+
+
+def _load_deferred_plugin(protocol: str) -> None:
+    plugin = _load_plugin_class(__deferred_plugins.pop(protocol))
+    if plugin is not None:
+        _add_plugin_from_entrypoint(plugin)
+
+
+def load_deferred_plugins() -> None:
+    """
+    Load all of the plugins that have not been needed so far.
+
+    Plugins which are provided by the entry points of other packages are not part of ``plugin_modules`` until their
+    protocol is used for the first time. Call this before doing something that involves every available plugin.
+    """
+    initialize_plugins_if_needed()
+    for protocol in list(__deferred_plugins):
+        _load_deferred_plugin(protocol)
 
 
 def load_plugins_from_path(locations: List[str], token: str = config.DATA_PLUGIN_SUFFIX) -> Dict[str, PyDMPlugin]:
@@ -335,4 +393,4 @@ def initialize_plugins_if_needed():
     locations.insert(0, plugin_dir)
 
     load_plugins_from_path(locations)
-    load_plugins_from_entrypoints(config.ENTRYPOINT_DATA_PLUGIN)
+    _defer_plugins_from_entrypoints(config.ENTRYPOINT_DATA_PLUGIN)

@@ -5,11 +5,11 @@ import logging
 import os
 from typing import Any, Dict, Generator, List, Optional, Union
 
-import entrypoints
 from qtpy.QtWidgets import QMenu, QWidget
 
 from pydm.config import ENTRYPOINT_EXTERNAL_TOOL, EXTERNAL_TOOL_SUFFIX
 from pydm.utilities import import_module_by_filename, log_failures
+from pydm.utilities.entry_points import get_entry_points
 from .tools import ExternalTool
 
 logger = logging.getLogger(__name__)
@@ -162,10 +162,10 @@ def get_entrypoint_tools() -> Generator[ExternalTool, None, None]:
     """
     Yield all external tool classes specified by entrypoints.
 
-    Uses ``entrypoints`` to find packaged external tools in packages that
+    Finds packaged external tools in packages that
     configure the ``pydm.tool`` entrypoint.
     """
-    for entry in entrypoints.get_group_all(ENTRYPOINT_EXTERNAL_TOOL):
+    for entry in get_entry_points(ENTRYPOINT_EXTERNAL_TOOL):
         logger.debug("Found external tool entrypoint: %s", entry.name)
         try:
             tool_cls = entry.load()
@@ -206,7 +206,7 @@ def load_external_tools():
        and subdirectories for Python source code that matches the pattern
        ``*_tool.py`` which contain classes that inherit from
        :class:`pydm.tools.ExternalTool`.
-    2. Uses ``entrypoints`` to find packaged external tools in packages that
+    2. Finds packaged external tools in packages that
        configure the ``pydm.tool`` entrypoint.
 
     If called previously, this function is a no-operation.

@@ -22,3 +22,9 @@ otherwise they will not be registered in time for connections to be made.
 .. autofunction:: pydm.data_plugins.add_plugin
 
 .. autofunction:: pydm.data_plugins.load_plugins_from_path
+
+Plugins that are provided by the entry points of installed packages are not
+added to ``plugin_modules`` until a channel uses their protocol for the first
+time. If you need all of them, load them explicitly.
+
+.. autofunction:: pydm.data_plugins.load_deferred_plugins

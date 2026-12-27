@@ -30,7 +30,6 @@ requirements:
     - pyqt =5
     - pyqtgraph
     - qtpy >=2.2.0
-    - entrypoints
 
 test:
   imports:
