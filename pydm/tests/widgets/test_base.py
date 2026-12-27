@@ -838,3 +838,18 @@ def test_pydmwidget_opacity(qtbot):
     assert widget.opacity() == 1
     widget.set_opacity(-1)
     assert widget.opacity() == 0
+
+
+def test_style_is_not_refreshed_during_construction(qtbot, monkeypatch):
+    """
+    Qt styles a widget by itself when it is about to be shown for the first time. Test that the style is only refreshed
+    for changes of the alarm severity after the widget has been created.
+    """
+    refreshed = []
+    monkeypatch.setattr("pydm.widgets.base.refresh_style", refreshed.append)
+    pydm_label = PyDMLabel()
+    qtbot.addWidget(pydm_label)
+    assert refreshed == []
+
+    pydm_label.alarmSeverityChanged(PyDMWidget.ALARM_MAJOR)
+    assert refreshed == [pydm_label]

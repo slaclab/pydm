@@ -1,14 +1,11 @@
-import atexit
 import logging
-import sys
-from concurrent.futures import ThreadPoolExecutor
+import threading
 
 import epics
 import numpy as np
-from epics.ca import use_initial_context
 from pydm.data_plugins import is_read_only
 from pydm.data_plugins.plugin import PyDMConnection, PyDMPlugin
-from qtpy.QtCore import Qt, Slot
+from qtpy.QtCore import Qt, Signal, Slot
 from qtpy.QtWidgets import QApplication
 
 try:
@@ -51,39 +48,54 @@ float_types = set(
 )
 
 
+def is_same(old, new):
+    """
+    Check if a new value is the same as the last one, in which case there is no need to tell the widgets about it.
+
+    NaN is considered to be the same as NaN. It is what EPICS uses for alarm limits which are not set, so treating it as
+    a change would mean sending those limits again along with every single update of the PV.
+    """
+    if isinstance(old, np.ndarray) or isinstance(new, np.ndarray):
+        return np.array_equal(old, new)
+    return old == new or (old != old and new != new)
+
+
 class Connection(PyDMConnection):
+    # Requests a call of _update_new_listeners() from the event loop of the thread this object lives in.
+    _new_listeners_signal = Signal()
+
     def __init__(self, channel, pv, protocol=None, parent=None):
         super().__init__(channel, pv, protocol, parent)
         self.app = QApplication.instance()
+        self.pv = None
+        self._write_access = None
+        self.clear_cache()
+
+        # Channel access callbacks run in a thread of their own. This makes sure that the order in which signals are
+        # emitted by that thread and by the main thread always matches the actual state of the PV. It must not be held
+        # while calling into channel access.
+        self._state_lock = threading.RLock()
+        self._update_pending = False
+        self._joined_late = False
+        self._new_listeners_signal.connect(self._update_new_listeners, Qt.QueuedConnection)
+
+        # The listener and all of the callbacks are set up before there is a PV, so that nothing can be missed. The PV
+        # is monitored in its "ctrl" form, which means that every event has all of the metadata. There is no need to
+        # request any of it separately.
+        self.add_listener(channel)
         self.pv = epics.PV(
             pv,
+            callback=self.send_new_value,
             connection_callback=self.send_connection_state,
             form="ctrl",
             auto_monitor=epics.dbr.DBE_VALUE | epics.dbr.DBE_ALARM | epics.dbr.DBE_PROPERTY,
             access_callback=self.send_access_state,
         )
-        self._value = None
-        self._severity = None
-        self._precision = None
-        self._enum_strs = None
-        self._unit = None
-        self._upper_ctrl_limit = None
-        self._lower_ctrl_limit = None
-        self._upper_alarm_limit = None
-        self._lower_alarm_limit = None
-        self._upper_warning_limit = None
-        self._lower_warning_limit = None
-        self._timestamp = None
-
-        PyEPICSPlugin.thread_pool.submit(self.setup_callbacks, channel)
-
-    def setup_callbacks(self, channel):
-        use_initial_context()
-        self.pv.add_callback(self.send_new_value, with_ctrlvars=True)
-        self.add_listener(channel)
 
     def clear_cache(self):
         self._value = None
+        self._char_value = None
+        self._ftype = None
         self._severity = None
         self._precision = None
         self._enum_strs = None
@@ -97,25 +109,31 @@ class Connection(PyDMConnection):
         self._timestamp = None
 
     def send_new_value(self, value=None, char_value=None, count=None, ftype=None, *args, **kws):
-        self.update_ctrl_vars(**kws)
+        with self._state_lock:
+            self.update_ctrl_vars(**kws)
 
-        if value is not None and not np.array_equal(value, self._value):
-            self._value = value
-            if isinstance(value, np.ndarray):
-                self.new_value_signal[np.ndarray].emit(value)
-            else:
-                if ftype in int_types:
-                    try:
-                        self.new_value_signal[int].emit(int(value))
-                    except (ValueError, TypeError):  # This happens when a string is empty
-                        # HACK since looks like for PyEpics a 1 element array
-                        # is in fact a scalar. =( I will try to address this
-                        # with Matt Newville
-                        self.new_value_signal[str].emit(char_value)
-                elif ftype in float_types:
-                    self.new_value_signal[float].emit(float(value))
-                else:
-                    self.new_value_signal[str].emit(char_value)
+            if value is not None and not is_same(self._value, value):
+                self._value = value
+                self._char_value = char_value
+                self._ftype = ftype
+                self._emit_value()
+
+    def _emit_value(self):
+        """Emit the last value that was received, using the signal which matches its type."""
+        if isinstance(self._value, np.ndarray):
+            self.new_value_signal[np.ndarray].emit(self._value)
+        elif self._ftype in int_types:
+            try:
+                self.new_value_signal[int].emit(int(self._value))
+            except (ValueError, TypeError):  # This happens when a string is empty
+                # HACK since looks like for PyEpics a 1 element array
+                # is in fact a scalar. =( I will try to address this
+                # with Matt Newville
+                self.new_value_signal[str].emit(self._char_value)
+        elif self._ftype in float_types:
+            self.new_value_signal[float].emit(float(self._value))
+        else:
+            self.new_value_signal[str].emit(self._char_value)
 
     def update_ctrl_vars(
         self,
@@ -142,61 +160,87 @@ class Connection(PyDMConnection):
         if precision is not None and self._precision != precision:
             self._precision = precision
             self.prec_signal.emit(precision)
-        if enum_strs is not None and self._enum_strs != enum_strs:
-            self._enum_strs = enum_strs
+        if enum_strs is not None:
             try:
                 enum_strs = tuple(b.decode(encoding="ascii") for b in enum_strs)
             except AttributeError:
                 pass
-            self.enum_strings_signal.emit(enum_strs)
-        if units is not None and len(units) > 0 and self._unit != units:
+            if self._enum_strs != enum_strs:
+                self._enum_strs = enum_strs
+                self.enum_strings_signal.emit(enum_strs)
+        if units is not None and len(units) > 0:
             if isinstance(units, bytes):
                 units = units.decode()
-            self._unit = units
-            self.unit_signal.emit(units)
-        if upper_ctrl_limit is not None and self._upper_ctrl_limit != upper_ctrl_limit:
+            if self._unit != units:
+                self._unit = units
+                self.unit_signal.emit(units)
+        if upper_ctrl_limit is not None and not is_same(self._upper_ctrl_limit, upper_ctrl_limit):
             self._upper_ctrl_limit = upper_ctrl_limit
             self.upper_ctrl_limit_signal.emit(upper_ctrl_limit)
-        if lower_ctrl_limit is not None and self._lower_ctrl_limit != lower_ctrl_limit:
+        if lower_ctrl_limit is not None and not is_same(self._lower_ctrl_limit, lower_ctrl_limit):
             self._lower_ctrl_limit = lower_ctrl_limit
             self.lower_ctrl_limit_signal.emit(lower_ctrl_limit)
-        if upper_alarm_limit is not None and self._upper_alarm_limit != upper_alarm_limit:
+        if upper_alarm_limit is not None and not is_same(self._upper_alarm_limit, upper_alarm_limit):
             self._upper_alarm_limit = upper_alarm_limit
             self.upper_alarm_limit_signal.emit(upper_alarm_limit)
-        if lower_alarm_limit is not None and self._lower_alarm_limit != lower_alarm_limit:
+        if lower_alarm_limit is not None and not is_same(self._lower_alarm_limit, lower_alarm_limit):
             self._lower_alarm_limit = lower_alarm_limit
             self.lower_alarm_limit_signal.emit(lower_alarm_limit)
-        if upper_warning_limit is not None and self._upper_warning_limit != upper_warning_limit:
+        if upper_warning_limit is not None and not is_same(self._upper_warning_limit, upper_warning_limit):
             self._upper_warning_limit = upper_warning_limit
             self.upper_warning_limit_signal.emit(upper_warning_limit)
-        if lower_warning_limit is not None and self._lower_warning_limit != lower_warning_limit:
+        if lower_warning_limit is not None and not is_same(self._lower_warning_limit, lower_warning_limit):
             self._lower_warning_limit = lower_warning_limit
             self.lower_warning_limit_signal.emit(lower_warning_limit)
         if timestamp is not None and self._timestamp != timestamp:
             self._timestamp = timestamp
             self.timestamp_signal.emit(timestamp)
 
+    def _emit_state(self):
+        """Emit everything that is known about the PV, for the benefit of listeners that were not there from the start."""
+        self.connection_state_signal.emit(True)
+        if self._write_access is not None:
+            self.write_access_signal.emit(self._write_access)
+
+        state = {
+            "units": self._unit,
+            "enum_strs": self._enum_strs,
+            "severity": self._severity,
+            "upper_ctrl_limit": self._upper_ctrl_limit,
+            "lower_ctrl_limit": self._lower_ctrl_limit,
+            "precision": self._precision,
+            "upper_alarm_limit": self._upper_alarm_limit,
+            "lower_alarm_limit": self._lower_alarm_limit,
+            "upper_warning_limit": self._upper_warning_limit,
+            "lower_warning_limit": self._lower_warning_limit,
+            "timestamp": self._timestamp,
+            "value": self._value,
+            "char_value": self._char_value,
+            "ftype": self._ftype,
+        }
+        # Without anything in the cache, all of this is considered to be new.
+        self.clear_cache()
+        self.send_new_value(**state)
+
     def send_access_state(self, read_access, write_access, *args, **kws):
         if is_read_only():
-            self.write_access_signal.emit(False)
-            return
+            write_access = False
 
-        if write_access is not None:
-            self.write_access_signal.emit(write_access)
+        with self._state_lock:
+            if write_access is not None and self._write_access != write_access:
+                self._write_access = write_access
+                self.write_access_signal.emit(write_access)
 
-    def reload_access_state(self):
-        read_access = epics.ca.read_access(self.pv.chid)
-        write_access = epics.ca.write_access(self.pv.chid)
-        self.send_access_state(read_access, write_access)
-
-    def send_connection_state(self, conn=None, *args, **kws):
-        self.connected = conn
-        self.connection_state_signal.emit(conn)
-        if conn:
-            self.clear_cache()
-            if hasattr(self, "pv"):
-                self.reload_access_state()
-                self.pv.run_callbacks()
+    def send_connection_state(self, conn=None, pv=None, *args, **kws):
+        with self._state_lock:
+            self.connected = conn
+            if conn:
+                # Channel access is going to send an event with the current value and all of the metadata next.
+                self.clear_cache()
+            self.connection_state_signal.emit(conn)
+        if conn and pv is not None:
+            # Do not rely on there being an access rights event, since PyEpics does not do so either.
+            self.send_access_state(epics.ca.read_access(pv.chid) == 1, epics.ca.write_access(pv.chid) == 1)
 
     @Slot(int)
     @Slot(float)
@@ -214,13 +258,14 @@ class Connection(PyDMConnection):
 
     def add_listener(self, channel):
         super().add_listener(channel)
-        # If we are adding a listener to an already existing PV, we need to
-        # manually send the signals indicating that the PV is connected, what the latest value is, etc.
-        if epics.ca.isConnected(self.pv.chid):
-            self.send_connection_state(conn=True)
-            self.pv.run_callbacks()
-        else:
-            self.send_connection_state(conn=False)
+        with self._state_lock:
+            if self.pv is not None:
+                self._joined_late = True
+            # Many widgets may be added while a display is being created. Waiting for that to be finished means that the
+            # state is sent once to all of them, instead of being sent to every one of them for each one that is added.
+            if not self._update_pending:
+                self._update_pending = True
+                self._new_listeners_signal.emit()
         # If the channel is used for writing to PVs, hook it up to the 'put' methods.
         if channel.value_signal is not None:
             for signal_type in (str, int, float, np.ndarray):
@@ -230,6 +275,18 @@ class Connection(PyDMConnection):
                 # If signal type exists but doesn't match the slot, TypeError gets thrown.
                 except (KeyError, IndexError, TypeError):
                     pass
+
+    @Slot()
+    def _update_new_listeners(self):
+        """Tell the listeners that were added since the last call about the state of the PV."""
+        with self._state_lock:
+            joined_late = self._joined_late
+            self._update_pending = False
+            self._joined_late = False
+            if not self.connected:
+                self.connection_state_signal.emit(False)
+            elif joined_late:
+                self._emit_state()
 
     def close(self):
         try:
@@ -248,17 +305,3 @@ class PyEPICSPlugin(PyDMPlugin):
     # be properly set before it is used.
     protocol = None
     connection_class = Connection
-    thread_pool = None
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        # Not the end of the world if this happens twice, but better not to
-        if PyEPICSPlugin.thread_pool is None:
-            thread_pool = ThreadPoolExecutor()
-            if sys.version_info >= (3, 9):
-                atexit.register(thread_pool.shutdown, wait=False, cancel_futures=True)
-            else:
-                atexit.register(thread_pool.shutdown, wait=False)
-            # Class variable for connections to use
-            # This is the easiest way to share state
-            PyEPICSPlugin.thread_pool = thread_pool

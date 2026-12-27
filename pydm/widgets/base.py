@@ -111,6 +111,10 @@ def widget_destroyed(channels, widget):
     RulesDispatcher().unregister(widget)
 
 
+# The types of events which the event filters of the widgets in this module do something with
+_FILTERED_EVENTS = frozenset((QEvent.Enter, QEvent.Leave, QEvent.MouseButtonPress))
+
+
 def refresh_style(widget):
     """
     Method that traverse the widget tree starting at `widget` and refresh the
@@ -835,6 +839,7 @@ class PyDMWidget(PyDMPrimitiveWidget):
             self.enum_strings = new_enum_strings
             self.value_changed(self.value)
 
+    @Slot(float)
     def timestamp_changed(self, new_timestamp):
         """
         Callback invoked when the Channel has new timestamp values.
@@ -1269,15 +1274,17 @@ class PyDMWidget(PyDMPrimitiveWidget):
             )
             # Load writeable channels if our widget requires them. These should
             # not exist on the base PyDMWidget but prevents us from duplicating
-            # the method below to only make two more connections
-            if hasattr(self, "writeAccessChanged"):
+            # the method below to only make two more connections. The class is checked instead of the widget, since looking
+            # for something that a Qt object does not have is surprisingly slow.
+            widget_class = type(self)
+            if hasattr(widget_class, "writeAccessChanged"):
                 channel.write_access_slot = self.writeAccessChanged
-            if hasattr(self, "send_value_signal"):
+            if hasattr(widget_class, "send_value_signal"):
                 channel.value_signal = self.send_value_signal
             # Do the same thing for classes that use the TextFormatter mixin.
-            if hasattr(self, "unitChanged"):
+            if hasattr(widget_class, "unitChanged"):
                 channel.unit_slot = self.unitChanged
-            if hasattr(self, "precisionChanged"):
+            if hasattr(widget_class, "precisionChanged"):
                 channel.prec_slot = self.precisionChanged
             # Connect write channels if we have them
             channel.connect()
@@ -1364,7 +1371,12 @@ class PyDMWidget(PyDMPrimitiveWidget):
             return false.
         """
 
-        if event.type() == QEvent.Enter and self._connected:
+        # Every single event of the widget passes through here, so rule out the ones that do not matter first.
+        event_type = event.type()
+        if event_type not in _FILTERED_EVENTS:
+            return False
+
+        if event_type == QEvent.Enter and self._connected:
             if not self._pydm_tool_tip:
                 self.setToolTip(self.parseTip(self.toolTip()))
             else:
@@ -1429,6 +1441,9 @@ class PyDMWritableWidget(PyDMWidget):
         """
         # Every single event of the widget passes through here, so rule out the ones that do not matter first.
         event_type = event.type()
+        if event_type not in _FILTERED_EVENTS:
+            return False
+
         if event_type in (QEvent.Enter, QEvent.Leave) and is_channel_valid(getattr(self, "channel", None)):
             status = self._write_access and self._connected
 
