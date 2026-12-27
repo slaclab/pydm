@@ -63,3 +63,9 @@ This would assume that you have the following:
 
 After running ``pip install`` on the package, it should be readily available
 in PyDM.
+
+The plugin is not imported until a channel uses its protocol for the first time,
+so that having it installed does not slow down displays which do not need it.
+This requires that ``protocol`` is set to a string literal in the body of the
+class, and that no other plugin uses the same protocol. Otherwise, the plugin
+is loaded along with the ones that are built into PyDM.
