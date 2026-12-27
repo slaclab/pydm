@@ -1,3 +1,4 @@
+import math
 import os
 from os import path
 
@@ -15,6 +16,7 @@ from .display import Display, ScreenTarget, load_file, clear_compiled_ui_file_ca
 from .connection_inspector import ConnectionInspector
 from .about_pydm import AboutWindow
 from .show_macros import MacroWindow
+from .zoom_view import ZoomView
 from . import data_plugins
 from . import tools
 from .widgets.rules import register_widget_rules, unregister_widget_rules
@@ -28,6 +30,9 @@ logger = logging.getLogger(__name__)
 
 
 class PyDMMainWindow(QMainWindow):
+    # The zoom factors that zoom_in and zoom_out step through.
+    ZOOM_LEVELS = (0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0)
+
     def __init__(
         self,
         parent=None,
@@ -41,7 +46,6 @@ class PyDMMainWindow(QMainWindow):
     ):
         super().__init__(parent)
         self.app = QApplication.instance()
-        self.font_factor = 1
         self.iconFont = IconFont()
         self._display_widget = None
         self._showing_file_path_in_title_bar = False
@@ -55,7 +59,9 @@ class PyDMMainWindow(QMainWindow):
         self._saved_menu_height = None
         self._new_widget_size = None
 
-        self.default_font_size = QApplication.instance().font().pointSizeF()
+        self._zoom = 1.0
+        self._zoomed_window_size = None
+        self._unscaled_display_size = None
 
         self.home_file = home_file
         self.home_widget = None
@@ -82,9 +88,9 @@ class PyDMMainWindow(QMainWindow):
         self.ui.actionOpen_File.triggered.connect(self.open_file_action)
         self.ui.actionChange_Stylesheet.triggered.connect(self.change_stylesheet_action)
         self.ui.actionReload_Display.triggered.connect(self.reload_display)
-        self.ui.actionIncrease_Font_Size.triggered.connect(self.increase_font_size)
-        self.ui.actionDecrease_Font_Size.triggered.connect(self.decrease_font_size)
-        self.ui.actionDefault_Font_Size.triggered.connect(self.reset_font_size)
+        self.ui.actionZoom_In.triggered.connect(self.zoom_in)
+        self.ui.actionZoom_Out.triggered.connect(self.zoom_out)
+        self.ui.actionReset_Zoom.triggered.connect(self.reset_zoom)
         self.ui.actionEnter_Fullscreen.triggered.connect(self.enter_fullscreen)
         self.ui.actionShow_File_Path_in_Title_Bar.triggered.connect(self.toggle_file_path_in_title_bar)
         self.ui.actionShow_Navigation_Bar.triggered.connect(self.toggle_nav_bar)
@@ -149,9 +155,10 @@ class PyDMMainWindow(QMainWindow):
         if not new_widget.layout():
             new_widget.setMinimumSize(new_widget.size())
         self._new_widget_size = new_widget.size()
-        new_widget.setVisible(True)
+        if self._zoom == 1:
+            new_widget.setVisible(True)
         self._display_widget = new_widget
-        self.setCentralWidget(self._display_widget)
+        self._show_display_widget()
         self.enable_disable_navigation()
         self.update_window_title()
         self.add_menu_items()
@@ -165,8 +172,37 @@ class PyDMMainWindow(QMainWindow):
             close_widget_connections(self._display_widget)
             unregister_widget_rules(self._display_widget)
             self._display_widget.setVisible(False)
+            if isinstance(self.centralWidget(), ZoomView):
+                self.centralWidget().take_widget()
             self._display_widget.setParent(None)
             self.ui.actionEdit_in_Designer.setEnabled(False)
+
+    def _show_display_widget(self):
+        """Put the display widget in the window. Use a ZoomView if the zoom isn't 100%."""
+        display = self._display_widget
+        central_widget = self.centralWidget()
+        if self._zoom == 1:
+            if isinstance(central_widget, ZoomView):
+                # Take the display widget out of the ZoomView, and make it the central widget.
+                central_widget.take_widget()
+                # Only show the display once it is in the window.  Otherwise it would briefly be a window of its own,
+                # and take focus away from this one.
+                self.setCentralWidget(display)
+                display.setVisible(True)
+            else:
+                self.setCentralWidget(display)
+        elif isinstance(central_widget, ZoomView) and central_widget.widget() is display:
+            central_widget.set_zoom(self._zoom)
+        else:
+            # Make a new ZoomView, put the display widget in it, and make the ZoomView the central widget.
+            if central_widget is display:
+                # We have to run takeCentralWidget to keep the display widget from getting deleted when we
+                # make the ZoomView the central widget.
+                self.takeCentralWidget()
+            view = ZoomView(self)
+            view.set_zoom(self._zoom)
+            view.set_widget(display)
+            self.setCentralWidget(view)
 
     def handle_open_file_error(self, filename, error):
         self.statusBar().showMessage("Cannot open file: '{0}', reason: '{1}'...".format(filename, error), 5000)
@@ -327,9 +363,9 @@ class PyDMMainWindow(QMainWindow):
         if extension == ".ui":
             return self.current_file(), None
         else:
-            central_widget = self.centralWidget() if isinstance(self.centralWidget(), Display) else None
-            if central_widget is not None:
-                ui_file = central_widget.ui_filepath()
+            display = self.display_widget() if isinstance(self.display_widget(), Display) else None
+            if display is not None:
+                ui_file = display.ui_filepath()
             return ui_file, self.current_file()
 
     @Slot(bool)
@@ -478,35 +514,92 @@ class PyDMMainWindow(QMainWindow):
         new_widget.previous_display = prev_display
         new_widget.next_display = next_display
 
-    @Slot(bool)
-    def increase_font_size(self, checked):
-        old_factor = self.font_factor
-        self.font_factor += 0.1
-        self.set_font_size(old_factor, self.font_factor)
+    @property
+    def zoom(self):
+        """
+        The factor the display is scaled by, where 1.0 is actual size.
+
+        The window is resized along with the display, up to the edges of the screen.
+        """
+        return self._zoom
+
+    @zoom.setter
+    def zoom(self, new_zoom):
+        new_zoom = min(max(float(new_zoom), self.ZOOM_LEVELS[0]), self.ZOOM_LEVELS[-1])
+        if new_zoom == self._zoom:
+            return
+
+        display = self.display_widget()
+        if display is None:
+            self._zoom = new_zoom
+        else:
+            # If the window hit the edge of the screen last time, the display is smaller than it should be.  Unless the
+            # user has resized the window since then, use the intended size, so that zooming back out restores it.
+            display_size = display.size()
+            if self.size() == self._zoomed_window_size:
+                display_size = self._unscaled_display_size
+            focus_widget = display.focusWidget()
+            had_focus = focus_widget is not None and focus_widget.hasFocus()
+
+            # This has to be measured first, because a new central widget doesn't have its final size right away.
+            surroundings = self.size() - self.centralWidget().size()
+
+            self._zoom = new_zoom
+            self._show_display_widget()
+            self._resize_to_fit_display(display_size, surroundings)
+
+            if had_focus:
+                if self.centralWidget() is not display:
+                    self.centralWidget().setFocus()
+                focus_widget.setFocus()
+
+        self.ui.actionZoom_In.setEnabled(new_zoom < self.ZOOM_LEVELS[-1])
+        self.ui.actionZoom_Out.setEnabled(new_zoom > self.ZOOM_LEVELS[0])
+        self.statusBar().showMessage("Zoom: {:.0%}".format(new_zoom), 2000)
 
     @Slot(bool)
-    def decrease_font_size(self, checked):
-        old_factor = self.font_factor
-        self.font_factor -= 0.1
-        self.set_font_size(old_factor, self.font_factor)
+    def zoom_in(self, checked=False):
+        self.zoom = next((level for level in self.ZOOM_LEVELS if level > self._zoom), self._zoom)
 
     @Slot(bool)
-    def reset_font_size(self, checked):
-        old_factor = self.font_factor
-        self.font_factor = 1
-        self.set_font_size(old_factor, self.font_factor)
+    def zoom_out(self, checked=False):
+        self.zoom = next((level for level in reversed(self.ZOOM_LEVELS) if level < self._zoom), self._zoom)
 
-    def set_font_size(self, old, new):
-        current_font = self.app.font()
-        current_font.setPointSizeF(current_font.pointSizeF() / old * new)
-        QApplication.instance().setFont(current_font)
+    @Slot(bool)
+    def reset_zoom(self, checked=False):
+        self.zoom = 1.0
 
-        for w in self.app.allWidgets():
-            w_c_f = w.font()
-            w_c_f.setPointSizeF(w_c_f.pointSizeF() / old * new)
-            w.setFont(w_c_f)
+    def _resize_to_fit_display(self, display_size, surroundings):
+        """
+        Resize the window to show the display at the current zoom, without extending past the edges of the screen.
 
-        QTimer.singleShot(0, self.resizeForNewDisplayWidget)
+        Parameters
+        ----------
+        display_size : QSize
+            The size of the display before scaling.
+        surroundings : QSize
+            How much larger the window is than its central widget, because of the menu bar, navigation bar, etc.
+        """
+        self._zoomed_window_size = None
+        if self.isFullScreen() or self.isMaximized():
+            return
+
+        # Without this, the window's minimum size could still be the one for the previous zoom.
+        self.layout().activate()
+        scaled_size = QSize(
+            math.ceil(display_size.width() * self._zoom),
+            math.ceil(display_size.height() * self._zoom),
+        )
+        size = surroundings + scaled_size
+
+        screen_corner = self.screen().availableGeometry().bottomRight()
+        frame = self.frameGeometry().bottomRight() - self.geometry().bottomRight()
+        room = screen_corner - frame - self.geometry().topLeft()
+        size = size.boundedTo(QSize(room.x() + 1, room.y() + 1).expandedTo(self.size()))
+
+        self.resize(size)
+        self._zoomed_window_size = self.size()
+        self._unscaled_display_size = display_size
 
     @Slot(bool)
     def enter_fullscreen(self, checked=False):
@@ -535,7 +628,9 @@ class PyDMMainWindow(QMainWindow):
         a.show()
 
     def resizeForNewDisplayWidget(self):
-        if not self.isFullScreen():
+        if self._zoom != 1:
+            self._resize_to_fit_display(self._new_widget_size, self.size() - self.centralWidget().size())
+        elif not self.isFullScreen():
             self.resize(self._new_widget_size)
 
     def closeEvent(self, event):
